@@ -1,0 +1,25 @@
+# R session files
+.Rhistory
+.RData
+.Rproj.user/
+.Ruserdata
+*.Rproj
+
+# Secrets / environment (e.g. CFBD_API_KEY)
+.Renviron
+
+# Large, regenerable data -- cfbfastR pull reproduces this on first run
+data/cache/
+*.parquet
+
+# nflreadr / local caches
+*.rds
+
+# renv: keep the lockfile, ignore the local library
+renv/library/
+renv/staging/
+renv/local/
+
+# OS cruft
+.DS_Store
+Thumbs.db
