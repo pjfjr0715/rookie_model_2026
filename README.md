@@ -46,22 +46,19 @@ A few things here go beyond a standard regression notebook:
 
 ## Results
 
-Out-of-sample walk-forward performance (2020-2024 test classes). Reproduce with:
+Walk-forward backtest on the 2020–2024 draft classes. Each class is predicted using only the classes before it, so the model never sees the future.
 
-```r
-purrr::map_dfr(results$validation, ~ .x$summary, .id = "position")
-```
+| Position | R² | RMSE (PPR PPG) | Players tested |
+|---|---|---|---|
+| QB | 0.105 | 6.28 | 46 |
+| RB | 0.270 | 4.12 | 90 |
+| WR | 0.194 | 3.99 | 153 |
+| TE | 0.248 | 2.52 | 63 |
 
-| Position | R2   | RMSE | n    |
-|----------|------|------|------|
-| QB       | TBD  | TBD  | TBD  |
-| RB       | TBD  | TBD  | TBD  |
-| WR       | TBD  | TBD  | TBD  |
-| TE       | TBD  | TBD  | TBD  |
+Rookie fantasy output is noisy, and injuries, depth charts and coaching changes drive a lot of it. College production and landing spot explain roughly 10 to 27 percent of the variation in three-year PPR points per game. RB and TE are the most predictable. QB is the weakest, partly because the sample is small (46 players) and partly because QB outcomes depend heavily on situation.
 
-> Fill these in from your latest run. A short note on what the numbers mean
-> (and why QB is hardest -- smallest sample, noisiest scoring) reads well to a
-> reviewer.
+![Predicted vs. actual](outputs/plots/pred_vs_actual.png)
+![Feature importance](outputs/plots/feature_importance.png)
 
 ## Repository structure
 
