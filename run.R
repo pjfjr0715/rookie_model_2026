@@ -13,13 +13,18 @@ source("config.R")   # season knobs + paths
 
 ROOT <- getOption("rookie.project_root")
 src  <- function(f) source(file.path(ROOT, "R", f), encoding = "UTF-8")
+src("00_landing.R")
 src("01_load.R")
 src("02_features.R")
 src("03_dataset.R")
 src("04_model_validate.R")
 src("05_landing_predict.R")
 
-run_pipeline <- function(write_outputs = TRUE) {
+run_pipeline <- function(write_outputs = TRUE, regen_landing = TRUE) {
+  if (regen_landing) {
+    message("== 0. Build landing-spot multipliers ==")
+    build_landing_grades()
+  }
   message("== 1. Load data ==")
   pbp       <- load_cfb_pbp_cached()
   outcomes  <- load_nfl_outcomes()

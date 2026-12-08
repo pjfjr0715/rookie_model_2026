@@ -77,13 +77,22 @@ build_board <- function(frames, models, label, crosswalk,
     board$multiplier <- NA_real_
   }
 
+  # Grade against the HISTORICAL PPR PPG distribution per position (smooth and
+  # absolute) rather than the tiny within-class set, which bucketed at 10s.
+  hist <- crosswalk %>% dplyr::inner_join(label, by = "gsis_id") %>%
+    dplyr::filter(!is.na(ppr_ppg)) %>% dplyr::select(position, ppr_ppg)
+  ecdfs <- lapply(split(hist$ppr_ppg, hist$position), stats::ecdf)
+  grade_one <- function(pos, val) {
+    e <- ecdfs[[pos]]
+    if (is.null(e) || is.na(val)) return(NA_real_)
+    round(100 * e(val), 1)
+  }
+
   board %>%
     dplyr::mutate(multiplier = dplyr::coalesce(multiplier, 1.0),
-                  final_ppg  = base_ppg * multiplier) %>%
-    dplyr::group_by(position) %>%
-    dplyr::mutate(prospect_grade = to_grade(base_ppg),
-                  final_grade    = to_grade(final_ppg)) %>%
-    dplyr::ungroup() %>%
+                  final_ppg      = base_ppg * multiplier,
+                  prospect_grade = mapply(grade_one, position, base_ppg),
+                  final_grade    = mapply(grade_one, position, final_ppg)) %>%
     dplyr::rowwise() %>%
     dplyr::mutate(tier = assign_tier(position, final_ppg, thr)) %>%
     dplyr::ungroup() %>%
