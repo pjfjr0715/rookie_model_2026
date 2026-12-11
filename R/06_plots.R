@@ -1,68 +1,42 @@
-# =============================================================================
-# 06_plots.R  --  Generate the figures used in the README.
-# =============================================================================
-# Run after a pipeline run:
-#   source("R/06_plots.R"); make_plots(results)
-# Saves PNGs to outputs/plots/ which the README embeds.
-# =============================================================================
+# Figures for the README.
 
 suppressPackageStartupMessages(library(ggplot2))
 
-make_plots <- function(results, out_dir = file.path(OUT_DIR, "plots")) {
-  dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+MODEL_LABELS <- c(draft_only = "Draft position only", draft_college = "Draft + college (ridge)",
+                  xgboost = "Draft + college (XGBoost)", college_only = "College only")
 
-  # --- 1. Predicted vs. actual (walk-forward, out-of-sample) -----------------
-  pv <- purrr::imap_dfr(results$validation, function(v, pos) {
-    if (is.null(v$preds) || nrow(v$preds) == 0) return(NULL)
-    dplyr::mutate(v$preds, position = pos)
-  })
-  if (nrow(pv) > 0) {
-    r2lab <- purrr::imap_dfr(results$validation, function(v, pos) {
-      if (is.null(v$summary) || nrow(v$summary) == 0) return(NULL)
-      tibble::tibble(position = pos, label = sprintf("R^2 = %.2f", v$summary$r2))
-    })
-    p1 <- ggplot(pv, aes(actual, pred)) +
-      geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey55") +
-      geom_point(aes(colour = position), alpha = 0.6, size = 1.8) +
-      facet_wrap(~ position, scales = "free") +
-      geom_text(data = r2lab, aes(x = -Inf, y = Inf, label = label),
-                hjust = -0.1, vjust = 1.5, size = 3.3, inherit.aes = FALSE) +
-      labs(title = "Walk-forward validation: predicted vs. actual 3-yr PPR PPG",
-           subtitle = "Out-of-sample (2020-2024 test classes)",
-           x = "Actual PPR PPG", y = "Predicted PPR PPG") +
-      theme_minimal(base_size = 12) + theme(legend.position = "none")
-    ggsave(file.path(out_dir, "pred_vs_actual.png"), p1, width = 8, height = 6, dpi = 150)
-  }
+chart_theme <- theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank(), panel.grid.major.x = element_blank(),
+        plot.title = element_text(face = "bold"), plot.title.position = "plot",
+        strip.text = element_text(face = "bold"), legend.position = "none")
 
-  # --- 2. Top of the projected board -----------------------------------------
-  if (!is.null(results$board) && nrow(results$board) > 0) {
-    top <- results$board %>% dplyr::slice_min(overall_rank, n = 15)
-    p2 <- ggplot(top, aes(stats::reorder(player, final_ppg), final_ppg, fill = position)) +
-      geom_col() +
-      coord_flip() +
-      labs(title = sprintf("Top 15 projected rookies (%d)", PREDICT_YEAR),
-           x = NULL, y = "Projected 3-yr PPR PPG", fill = "Pos") +
-      theme_minimal(base_size = 12)
-    ggsave(file.path(out_dir, "top_board.png"), p2, width = 8, height = 6, dpi = 150)
-  }
+make_plots <- function(preds, scores, dir = file.path(OUT_DIR, "plots")) {
+  dir.create(dir, showWarnings = FALSE, recursive = TRUE)
 
-  # --- 3. Feature importance per position ------------------------------------
-  imp <- purrr::imap_dfr(results$models, function(m, pos) {
-    if (is.null(m)) return(NULL)
-    xgboost::xgb.importance(model = m$booster) %>%
-      utils::head(8) %>%
-      dplyr::mutate(position = pos)
-  })
-  if (nrow(imp) > 0) {
-    p3 <- ggplot(imp, aes(stats::reorder(Feature, Gain), Gain)) +
-      geom_col(fill = "steelblue") +
-      coord_flip() +
-      facet_wrap(~ position, scales = "free") +
-      labs(title = "What drives each model (XGBoost gain)",
-           x = NULL, y = "Importance (gain)") +
-      theme_minimal(base_size = 11)
-    ggsave(file.path(out_dir, "feature_importance.png"), p3, width = 9, height = 7, dpi = 150)
-  }
+  bars <- scores %>%
+    mutate(model = factor(MODEL_LABELS[model], rev(MODEL_LABELS)),
+           position = factor(position, SKILL_POS))
+  p <- ggplot(bars, aes(r2, model, fill = model == "Draft position only")) +
+    geom_col(width = 0.65) +
+    geom_vline(xintercept = 0, colour = "grey40") +
+    geom_text(aes(label = sprintf("%.2f", r2), x = pmax(r2, 0)), hjust = -0.15, size = 3.4) +
+    facet_wrap(~position) +
+    scale_fill_manual(values = c("#b9c4d0", "#257de0")) +
+    scale_x_continuous(limits = c(-0.2, 0.55)) +
+    labs(title = "Draft position alone is hard to beat",
+         subtitle = "Out-of-sample R-squared, 2020-2024 draft classes (higher is better)",
+         x = NULL, y = NULL) +
+    chart_theme + theme(panel.grid.major.y = element_blank())
+  ggsave(file.path(dir, "model_comparison.png"), p, width = 9, height = 5.5, dpi = 150,
+         bg = "white")
 
-  message("Saved plots to ", out_dir)
+  p <- ggplot(mutate(preds, position = factor(position, SKILL_POS)), aes(draft_only, ppg)) +
+    geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey50") +
+    geom_point(colour = "#257de0", alpha = 0.55, size = 1.8) +
+    facet_wrap(~position) +
+    labs(title = "Predicted vs. actual fantasy points per game",
+         subtitle = "Draft-position model, 2020-2024 classes. The dashed line is a perfect prediction.",
+         x = "Predicted", y = "Actual") +
+    chart_theme
+  ggsave(file.path(dir, "pred_vs_actual.png"), p, width = 9, height = 6, dpi = 150, bg = "white")
 }

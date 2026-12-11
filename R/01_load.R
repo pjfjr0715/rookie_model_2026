@@ -1,113 +1,65 @@
-# =============================================================================
-# 01_load.R  --  Package loading and raw data ingestion
-# =============================================================================
-# Responsibilities:
-#   * Resolve paths (set in config.R) and ensure data/output dirs exist
-#   * Cached load of cfbfastR college play-by-play (parquet)
-#   * Load NFL weekly outcomes (regular season) for the 3-yr PPR PPG label
-#   * Build the ID crosswalk that bridges college -> NFL
-#
-# The crosswalk bridges two incompatible id systems:
-#   cfbfastR  : ESPN athlete ids (numeric), in *_player_id columns
-#   nflreadr  : load_draft_picks()$cfb_player_id is a sports-reference SLUG.
-# We bridge through nflverse load_players() (espn_id <-> gsis_id). Draft
-# capital comes from load_draft_picks() joined on the stable pfr id.
-# =============================================================================
+# Load college play-by-play, NFL results and the player-id crosswalk.
 
 suppressPackageStartupMessages({
-  library(arrow)
-  library(cfbfastR)
-  library(nflreadr)
   library(dplyr)
   library(tidyr)
-  library(stringr)
   library(purrr)
   library(readr)
 })
 
-# ---- Paths (from config.R; safe fallbacks if run standalone) ----------------
-PROJECT_ROOT <- getOption("rookie.project_root", default = getwd())
-CACHE_DIR    <- getOption("rookie.cache_dir", default = file.path(PROJECT_ROOT, "data", "cache"))
-OUT_DIR      <- getOption("rookie.out_dir",   default = file.path(PROJECT_ROOT, "outputs"))
-dir.create(CACHE_DIR, showWarnings = FALSE, recursive = TRUE)
-dir.create(OUT_DIR,   showWarnings = FALSE, recursive = TRUE)
+CFB_URL <- paste0("https://github.com/sportsdataverse/sportsdataverse-data/releases/",
+                  "download/cfbfastR_cfb_pbp/play_by_play_%d.rds")
 
-# ---- Season params (from config.R; safe fallbacks) --------------------------
-if (!exists("CFB_SEASONS"))     CFB_SEASONS     <- 2015:2025
-if (!exists("NFL_SEASONS"))     NFL_SEASONS     <- 2015:2025
-if (!exists("SKILL_POS"))       SKILL_POS       <- c("QB", "RB", "WR", "TE")
-if (!exists("PREDICT_YEAR"))    PREDICT_YEAR    <- 2026
-if (!exists("N_OUTCOME_YEARS")) N_OUTCOME_YEARS <- 3
+CFB_COLS <- c(
+  "season", "game_id", "pos_team", "EPA", "pass", "rush", "completion", "pass_attempt",
+  "sack", "int", "touchdown", "yds_receiving", "yds_rushed", "passer_player_name",
+  "receiver_player_name", "reception_player_id", "rusher_player_name", "rush_player_id",
+  "completion_player_id", "incompletion_player_id"
+)
 
-# Cache filename tracks the season span, so changing seasons makes a new cache.
-PBP_CACHE <- file.path(CACHE_DIR,
-  sprintf("cfb_pbp_%d_%d.parquet", min(CFB_SEASONS), max(CFB_SEASONS)))
-
-# -----------------------------------------------------------------------------
-# load_cfb_pbp_cached(): read the parquet if present, else pull from cfbfastR
-# and write the cache. The API pull is ~10 min; the parquet read is ~30 s.
-# -----------------------------------------------------------------------------
-load_cfb_pbp_cached <- function(seasons = CFB_SEASONS, cache_path = PBP_CACHE) {
-  if (file.exists(cache_path)) {
-    message("Reading cached college PBP: ", cache_path)
-    return(arrow::read_parquet(cache_path))
-  }
-  message("No cache found -- pulling cfbfastR PBP (this is slow)...")
-  pbp <- cfbfastR::load_cfb_pbp(seasons = seasons)
-  arrow::write_parquet(pbp, cache_path)
-  message("Cached PBP to ", cache_path)
-  pbp
+# About 750 MB on the first run, cached after that.
+load_college_pbp <- function(seasons = CFB_SEASONS) {
+  dir.create(CACHE_DIR, showWarnings = FALSE, recursive = TRUE)
+  map_dfr(seasons, function(s) {
+    path <- file.path(CACHE_DIR, sprintf("cfb_%d.rds", s))
+    if (!file.exists(path)) {
+      message("Downloading ", s, " college play-by-play")
+      raw <- file.path(tempdir(), "cfb.rds")
+      download.file(sprintf(CFB_URL, s), raw, mode = "wb", quiet = TRUE)
+      slim <- readRDS(raw) %>%
+        as_tibble() %>%
+        select(all_of(CFB_COLS)) %>%
+        mutate(across(ends_with("_id"), as.character))
+      saveRDS(slim, path)
+    }
+    readRDS(path)
+  })
 }
 
-# -----------------------------------------------------------------------------
-# load_nfl_outcomes(): weekly regular-season player stats. Aggregated to the
-# 3-year PPR PPG label in 03_dataset.R.
-# -----------------------------------------------------------------------------
-load_nfl_outcomes <- function(seasons = NFL_SEASONS) {
-  ps <- nflreadr::load_player_stats(seasons = seasons)
-  if ("season_type" %in% names(ps)) ps <- dplyr::filter(ps, .data$season_type == "REG")
-  ps %>%
-    transmute(
-      gsis_id  = .data$player_id,
-      position = .data$position,
-      season   = .data$season,
-      week     = .data$week,
-      ppr      = .data$fantasy_points_ppr
-    ) %>%
-    filter(!is.na(gsis_id), gsis_id != "")
+# One row per player per regular-season NFL game.
+load_nfl_games <- function(seasons = NFL_SEASONS) {
+  nflreadr::load_player_stats(seasons) %>%
+    as_tibble() %>%
+    filter(season_type == "REG", !is.na(player_id)) %>%
+    transmute(gsis_id = player_id, season, week, ppr = fantasy_points_ppr)
 }
 
-# -----------------------------------------------------------------------------
-# build_crosswalk(): one row per drafted skill player with every key we need.
-# -----------------------------------------------------------------------------
-build_crosswalk <- function() {
-  players <- nflreadr::load_players()
-  draft   <- nflreadr::load_draft_picks()
-
-  players_x <- players %>%
-    transmute(
-      gsis_id   = .data$gsis_id,
-      pfr_id    = .data$pfr_id,
-      espn_id   = as.character(.data$espn_id),
-      full_name = dplyr::coalesce(.data$display_name, .data$first_name)
-    ) %>%
-    filter(!is.na(gsis_id), gsis_id != "")
-
-  draft %>%
-    filter(.data$season >= min(CFB_SEASONS), .data$position %in% SKILL_POS) %>%
-    transmute(
-      pfr_id      = .data$pfr_player_id,
-      draft_year  = .data$season,
-      draft_round = .data$round,
-      draft_pick  = .data$pick,
-      draft_team  = .data$team,
-      position    = .data$position,
-      pfr_name    = .data$pfr_player_name
-    ) %>%
-    left_join(players_x, by = "pfr_id") %>%
-    mutate(
-      espn_id    = as.character(espn_id),
-      merge_name = nflreadr::clean_player_names(
-                     dplyr::coalesce(full_name, pfr_name), lowercase = TRUE)
-    )
+# One row per drafted skill player, with the ids that link college to the NFL.
+# College ids are ESPN athlete ids; nflverse maps those to its own gsis_id.
+load_draftees <- function() {
+  ids <- nflreadr::load_players() %>%
+    as_tibble() %>%
+    filter(!is.na(pfr_id)) %>%
+    distinct(pfr_id, .keep_all = TRUE) %>%
+    transmute(pfr_id, espn_id = as.character(espn_id), player_gsis = gsis_id)
+  nflreadr::load_draft_picks() %>%
+    as_tibble() %>%
+    filter(season > min(CFB_SEASONS), season <= PREDICT_YEAR, position %in% SKILL_POS) %>%
+    transmute(pfr_id = pfr_player_id, draft_gsis = gsis_id, player = pfr_player_name,
+              position, draft_year = season, draft_round = round, draft_pick = pick,
+              draft_team = nflreadr::clean_team_abbrs(team)) %>%
+    left_join(ids, by = "pfr_id", na_matches = "never") %>%
+    mutate(gsis_id = coalesce(player_gsis, draft_gsis),
+           name_key = nflreadr::clean_player_names(player, lowercase = TRUE)) %>%
+    select(-player_gsis, -draft_gsis)
 }

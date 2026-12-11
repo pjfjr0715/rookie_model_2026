@@ -1,0 +1,5 @@
+better,than,mse_gain,low,high
+draft_only,draft_college,1.14,0.299,2.037
+draft_only,xgboost,2.277,0.557,4.109
+draft_only,college_only,9.911,7.154,12.829
+draft_only,draft_landing,0.895,0.198,1.621

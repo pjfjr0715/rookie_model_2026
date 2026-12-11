@@ -1,66 +1,51 @@
-# =============================================================================
-# run.R  --  Run the full pipeline.
-# =============================================================================
-# From the repo root, in the R console:
-#   source("run.R")
-# Outputs land in `results` and in outputs/rookie_board_<year>.csv
-# =============================================================================
+# Run from the repo root: source("run.R") or Rscript run.R
+#
+# Uses the small tables in data/processed, so it takes about a minute.
+# To rebuild those tables from raw data (about 750 MB of downloads), run:
+#   REBUILD <- TRUE; source("run.R")
 
-if (!file.exists("config.R"))
-  stop("Run this from the repo root (the folder containing config.R and run.R).")
+if (!exists("REBUILD")) REBUILD <- FALSE
+source("config.R")
+for (f in list.files("R", full.names = TRUE)) source(f)
+dir.create(PROCESSED_DIR, showWarnings = FALSE, recursive = TRUE)
 
-source("config.R")   # season knobs + paths
-
-ROOT <- getOption("rookie.project_root")
-src  <- function(f) source(file.path(ROOT, "R", f), encoding = "UTF-8")
-src("00_landing.R")
-src("01_load.R")
-src("02_features.R")
-src("03_dataset.R")
-src("04_model_validate.R")
-src("05_landing_predict.R")
-
-run_pipeline <- function(write_outputs = TRUE, regen_landing = TRUE) {
-  if (regen_landing) {
-    message("== 0. Build landing-spot multipliers ==")
-    build_landing_grades()
-  }
-  message("== 1. Load data ==")
-  pbp       <- load_cfb_pbp_cached()
-  outcomes  <- load_nfl_outcomes()
-  crosswalk <- build_crosswalk()
-
-  message("== 2. Build college features ==")
-  features  <- build_all_features(pbp)
-
-  message("== 3. Assemble model frames (ESPN bridge + QB name bridge) ==")
-  label     <- build_outcome_label(outcomes, crosswalk)
-  frames    <- assemble_frames(features, crosswalk, label)
-  for (pos in names(frames)) {
-    n_lab <- sum(!is.na(frames[[pos]]$ppr_ppg))
-    message(sprintf("   %s: %d rows joined, %d with NFL outcome label",
-                    pos, nrow(frames[[pos]]), n_lab))
-  }
-
-  message("== 4. Walk-forward validation ==")
-  validation <- validate_all(frames, test_years = VALIDATION_YEARS)
-
-  message("== 5. Fit final models + build board ==")
-  models <- purrr::imap(frames, function(df, pos) {
-    lab <- dplyr::filter(df, !is.na(ppr_ppg))
-    if (nrow(lab) < 30) { message("   skip ", pos, " (too few labeled rows)"); return(NULL) }
-    fit_position_model(lab, feature_cols(df))
+if (REBUILD) {
+  players <- build_players(load_draftees(), build_college_features(load_college_pbp()))
+  nfl_games <- filter(load_nfl_games(), gsis_id %in% players$gsis_id)
+  inputs <- load_landing_inputs((min(VALIDATION_YEARS) - 2):(PREDICT_YEAR - 1))
+  landing <- map_dfr(c(VALIDATION_YEARS, PREDICT_YEAR), function(yr) {
+    build_landing(yr, inputs$stats, inputs$picks, inputs$contracts, inputs$teams)
   })
-  board <- build_board(frames, models, label, crosswalk)
-
-  if (write_outputs && nrow(board) > 0) {
-    out <- file.path(OUT_DIR, sprintf("rookie_board_%d.csv", PREDICT_YEAR))
-    readr::write_csv(board, out)
-    message("   wrote ", out)
-  }
-
-  list(frames = frames, validation = validation, models = models,
-       board = board, label = label, crosswalk = crosswalk)
+  round_all <- function(df) mutate(df, across(where(is.double), ~ round(.x, 5)))
+  write_csv(round_all(players), file.path(PROCESSED_DIR, "players.csv"))
+  write_csv(round_all(nfl_games), file.path(PROCESSED_DIR, "nfl_games.csv"))
+  write_csv(round_all(landing), file.path(PROCESSED_DIR, "landing.csv"))
 }
 
-results <- run_pipeline()
+read_table <- function(name) {
+  read_csv(file.path(PROCESSED_DIR, name), show_col_types = FALSE, guess_max = 1e5)
+}
+players   <- read_table("players.csv")
+nfl_games <- read_table("nfl_games.csv")
+landing   <- read_table("landing.csv")
+
+# Backtest
+preds <- walk_forward(players, nfl_games) %>%
+  left_join(landing, by = c("draft_year", "draft_team" = "team", "position")) %>%
+  mutate(draft_landing = draft_only * multiplier)
+scores <- score(preds, c(names(MODELS), "draft_landing"))
+tests <- map_dfr(c("draft_college", "xgboost", "college_only", "draft_landing"),
+                 ~ compare(preds, "draft_only", .x))
+board <- build_board(players, nfl_games, landing)
+
+round3 <- function(df) mutate(df, across(where(is.double), ~ round(.x, 3)))
+write_csv(round3(preds), file.path(OUT_DIR, "backtest_predictions.csv"))
+write_csv(round3(scores), file.path(OUT_DIR, "backtest_scores.csv"))
+write_csv(round3(tests), file.path(OUT_DIR, "backtest_comparisons.csv"))
+write_csv(round3(board), file.path(OUT_DIR, sprintf("rookie_board_%d.csv", PREDICT_YEAR)))
+write_csv(round3(filter(landing, draft_year == PREDICT_YEAR)),
+          file.path(OUT_DIR, sprintf("all_landing_grades_%d.csv", PREDICT_YEAR)))
+make_plots(preds, filter(scores, model %in% names(MODELS)))
+
+print(scores %>% select(-rmse) %>% pivot_wider(names_from = model, values_from = r2))
+print(tests)

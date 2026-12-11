@@ -1,147 +1,72 @@
-# NFL Rookie Fantasy Prediction Model
+# NFL Rookie Fantasy Projections
 
-A reproducible R pipeline that grades and ranks incoming NFL skill-position
-rookies (QB, RB, WR, TE) by combining their **college production** and **draft
-capital** with their **NFL landing spot**, then forecasts fantasy output. It is
-built to be re-run each draft season by changing a handful of settings.
+Do college stats help predict which NFL rookies will produce, once you know where they were drafted? I tested it on 364 drafted players from the 2020-2024 classes.
 
-```
-Prospect Model            Landing Multiplier        Final Prediction
-(college features    x    (0.75-1.25, by team)  =   (predicted 3-yr PPR PPG,
- + draft capital)                                    a 0-100 grade, a tier)
-```
+**Not in this data.** A one-variable model using draft position beat or matched everything more complex, including XGBoost with college stats and a hand-built landing-spot grade.
 
----
-
-## What it does
-
-- Pulls 11 seasons of college play-by-play (**cfbfastR**) and NFL outcomes (**nflreadr**), caching the heavy college data locally as parquet.
-- Engineers position-specific college production features (efficiency, market share, a weighted dominator rating, YPRR/TPRR proxies, explosive-play rates).
-- Trains a position-specific **XGBoost** model -- college features plus draft capital -- to predict each player's **3-year average PPR points per game**.
-- Adjusts each prediction by a **team landing-spot multiplier** built from depth-chart density, QB quality, scheme fit, and team stability.
-- Validates honestly with **walk-forward backtesting** on the 2020-2024 classes.
-- Outputs a ranked board with predicted PPG, a 0-100 grade, and a fantasy tier.
-
-## Why it's interesting
-
-A few things here go beyond a standard regression notebook:
-
-- **Cross-source entity resolution.** College data (cfbfastR, keyed on ESPN
-  athlete ids) and NFL data (nflreadr, keyed on a sports-reference slug like
-  `bryce-young-1`) use **incompatible player-id systems** -- a naive join returns
-  *zero* matches. The pipeline bridges them through the nflverse players table
-  (ESPN id -> GSIS id), with a normalized name + draft-year fallback for the
-  unmatched remainder. QBs, which carry no player id in the play-by-play, are
-  matched by name. This was the single hardest part of the build.
-- **Walk-forward validation, not random k-fold.** Each test season is predicted
-  by a model trained only on classes that *predate* it -- the same information a
-  user would have had in real time. Random splits would leak future outcomes and
-  inflate the scores.
-- **Two-part design.** Talent (the prospect model) and opportunity (the landing
-  multiplier) are modeled separately and combined multiplicatively, reflecting
-  how a good situation compounds a good prospect rather than simply adding to it.
-- **Honest about the ceiling.** Rookie fantasy production is genuinely noisy;
-  even commercial models top out around R-squared ~ 0.5. Results below are
-  out-of-sample walk-forward numbers, not in-sample fit.
+![Model comparison](outputs/plots/model_comparison.png)
 
 ## Results
 
-Walk-forward backtest on the 2020–2024 draft classes. Each class is predicted using only the classes before it, so the model never sees the future.
+Each class is predicted using only earlier classes and only NFL seasons that had been played by that draft. The target is PPR fantasy points per game over a player's first three seasons. Scores are R-squared: the share of variation explained, where higher is better and below zero is worse than guessing the average.
 
-| Position | R² | RMSE (PPR PPG) | Players tested |
-|---|---|---|---|
-| QB | 0.105 | 6.28 | 46 |
-| RB | 0.270 | 4.12 | 90 |
-| WR | 0.194 | 3.99 | 153 |
-| TE | 0.248 | 2.52 | 63 |
+| Model | QB | RB | WR | TE |
+|---|---|---|---|---|
+| **Draft position only** | **0.43** | 0.45 | **0.37** | 0.36 |
+| Draft + college (ridge) | 0.35 | 0.45 | 0.29 | **0.38** |
+| Draft + college (XGBoost) | 0.24 | 0.43 | 0.25 | 0.33 |
+| College only | -0.17 | 0.04 | -0.02 | 0.11 |
+| Draft position x landing spot | 0.41 | 0.39 | 0.35 | 0.28 |
+| Players tested | 47 | 94 | 158 | 65 |
 
-Rookie fantasy output is noisy, and injuries, depth charts and coaching changes drive a lot of it. College production and landing spot explain roughly 10 to 27 percent of the variation in three-year PPR points per game. RB and TE are the most predictable. QB is the weakest, partly because the sample is small (46 players) and partly because QB outcomes depend heavily on situation.
+Across all 364 players, draft position alone had a lower squared error than each of the other four, and every 95% bootstrap interval for the difference excluded zero.
 
-![Predicted vs. actual](outputs/plots/pred_vs_actual.png)
-![Feature importance](outputs/plots/feature_importance.png)
+My reading is that NFL teams have already priced college production into the pick.
 
-## Repository structure
+### The 2026 class so far
 
-```
-.
-|-- README.md
-|-- LICENSE
-|-- .gitignore
-|-- config.R                 # season knobs + paths -- the only file you edit yearly
-|-- setup.R                  # one-time: install packages
-|-- run.R                    # source this to run the whole pipeline
-|-- R/
-|   |-- 01_load.R            # cached PBP, NFL outcomes, ID crosswalk
-|   |-- 02_features.R        # player-game -> career features per position
-|   |-- 03_dataset.R         # ESPN/QB bridge joins + 3-yr PPR PPG label
-|   |-- 04_model_validate.R  # XGBoost + 0-100 grade + walk-forward backtest
-|   |-- 05_landing_predict.R # landing multiplier + final ranked board
-|-- data/
-|   |-- cache/               # cfbfastR parquet (gitignored; regenerates on run)
-|-- outputs/                 # landing inputs + ranked board + any plots
-|-- docs/                    # methodology write-ups (PDF)
-```
+Version 1's board projected the 2026 rookies from data through the 2025 season. Through week 13, its average miss on 65 rookies was 2.91 points per game, against 3.07 for draft position alone. So version 1 is slightly ahead on this class, but one partial season is too little to tell that apart from luck.
 
-## Getting started
+The current projections are in [rookie_board_2026.csv](outputs/rookie_board_2026.csv).
 
-```r
-# 1. install dependencies (once)
-source("setup.R")
+## What was wrong in version 1
 
-# 2. (optional) free CFBD API key for extra context endpoints:
-#    add CFBD_API_KEY=your_key to a .Renviron file (gitignored)
+| Problem | Fix |
+|---|---|
+| **Receivers had almost no college yards.** CeeDee Lamb had 0 instead of 3,292. The code credited catches using a column that is only filled in on incomplete passes. | Uses the reception column. Tests check CeeDee Lamb, Justin Jefferson and Ja'Marr Chase against their official college totals. |
+| **The backtest saw the future.** The model for the 2020 draft was trained on 2020 and 2021 NFL results. | Training stops at each draft date, and a test enforces it. |
+| **No simple baseline.** Nothing showed whether the model beat draft position alone. | Every model is compared with it. |
+| **Results changed on every run.** The README, methodology page and chart each reported different scores. | Fixed random seeds and one script that writes every number. |
+| **The landing-spot grade was never tested,** ignored interceptions and counted expired contracts. | Bugs fixed, rebuilt as of each past draft, and tested. It made predictions worse, so it no longer changes the ranking. |
 
-# 3. run everything
-source("run.R")
+## How it works
 
-# 4. inspect
-View(results$board)                                   # ranked board
-purrr::map_dfr(results$validation, ~ .x$summary, .id = "position")  # accuracy
-# also written to outputs/rookie_board_<year>.csv
-```
+1. **Load** 11 seasons of college play-by-play (about 2.1 million plays), NFL results and draft picks ([01_load.R](R/01_load.R)).
+2. **Build features** for each player's final and best college season ([02_features.R](R/02_features.R)).
+3. **Link players** from college to the NFL by ESPN id, then by name and draft year when the id is missing ([03_dataset.R](R/03_dataset.R)).
+4. **Compare models** one draft class at a time ([04_model_validate.R](R/04_model_validate.R)).
+5. **Project** the current class ([05_landing_predict.R](R/05_landing_predict.R)).
 
-Run from the repository root (open the project folder as your workspace so the
-working directory is the repo).
+More detail is in [docs/methodology.md](docs/methodology.md).
 
-## Re-running for a new season
-
-Open `config.R`, change the season knobs, re-run `source("run.R")`. Nothing in
-`R/` needs to change.
+## Run it
 
 ```r
-PREDICT_YEAR     <- 2027
-CFB_SEASONS      <- 2016:2026
-NFL_SEASONS      <- 2016:2026
-VALIDATION_YEARS <- 2021:2025
+source("setup.R")                   # install packages, once
+source("run.R")                     # reproduce every result, about a minute
 ```
 
-## Methodology
+Run the tests with `Rscript tests/test_pipeline.R`. The processed tables are in `data/processed`. To rebuild them from raw data (about 750 MB), set `REBUILD <- TRUE` before running.
 
-The prospect model predicts 3-year PPR PPG from sticky college metrics plus
-draft capital; the landing-spot grade is a separate weighted model (depth-chart
-density via a Gini concentration measure, QB quality, scheme fit, team
-stability) that becomes a 0.75-1.25 multiplier. Two supporting analyses are in
-[`docs/`](docs): a depth-chart-density study and the landing-spot grade design.
+## Limitations
 
-## Data sources
+- Drafted players who never recorded an NFL stat have no score and are left out.
+- The 2024 class has played less than three full seasons.
+- The draft-position curve overshoots for the earliest picks, such as a running back taken third.
+- There is no data on age, athletic testing, routes run or strength of schedule. Any of these could add something that these college stats don't.
 
-- **cfbfastR** -- college play-by-play (ESPN / CollegeFootballData)
-- **nflreadr** -- NFL weekly stats, draft picks, and the player-id crosswalk
-- Landing-spot inputs produced by the project's separate landing model
+## Built with AI
 
-## Tech stack
+Version 2 was built with Claude, which audited version 1 against the raw data, found the problems above and rebuilt the pipeline with tests.
 
-R, tidyverse, xgboost, arrow (parquet), cfbfastR, nflreadr, here
-
-## Limitations & future work
-
-- YPRR/TPRR are **proxies** derived from play-by-play; true route-level data
-  (PFF) would sharpen the receiving features.
-- Small per-position samples cap achievable accuracy; QB is hardest.
-- No strength-of-schedule adjustment yet.
-- Landing-spot team-stability input currently uses a neutral placeholder; real
-  coaching-tenure data would improve it.
-
-## License
-
-MIT -- see [LICENSE](LICENSE).
+Data: [sportsdataverse](https://github.com/sportsdataverse) and [nflverse](https://github.com/nflverse). MIT license.

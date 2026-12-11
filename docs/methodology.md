@@ -1,97 +1,38 @@
 # Methodology
 
-This document explains how the rookie fantasy prediction model is built and
-validated. The [README](../README.md) is the high-level tour; this is the
-"how and why" for a technical reader.
+The [README](../README.md) has the results. This page covers the choices behind them.
 
-## Problem
+## Target
 
-Forecast the fantasy production (3-year average PPR points per game) of incoming
-NFL skill-position rookies, using only information available before their NFL
-careers begin: their **college production** and, after the draft, their **draft
-capital** and **landing spot**.
+PPR fantasy points per game over a player's first three NFL regular seasons.
 
-## Data
+## Linking college players to the NFL
 
-| Source | Used for |
-|--------|----------|
-| cfbfastR | College play-by-play (2015–present), ~10M rows |
-| nflreadr `load_player_stats` | NFL weekly fantasy outcomes (the label) |
-| nflreadr `load_draft_picks` | Draft round/pick/team |
-| nflreadr `load_players` | The cross-source player-id crosswalk |
+College play-by-play uses ESPN athlete ids, and NFL data uses its own ids. The nflverse player table holds both. About 80% of drafted players match by id. Most of the rest match by name, but only when the college career ended one or two seasons before the draft and the name is unique.
 
-College play-by-play is cached locally as parquet, so only the first run pays
-the ~10-minute API cost.
+Some plays have a player's name with no id or a wrong one. Each name within a team and season is given its most common id, so those plays still count.
 
-## The hard part: cross-source entity resolution
+## College inputs
 
-College and NFL data use **incompatible player-id systems**:
+- **QB:** adjusted yards per attempt, completion rate, sack rate, EPA (expected points added) per dropback
+- **RB:** yards and EPA per carry, explosive-run rate, share of team carries
+- **WR and TE:** yards per team pass attempt, dominator rating (80% share of team receiving yards, 20% share of touchdowns), yards per catch
+- **All:** number of college seasons
 
-- cfbfastR play-by-play keys players on **ESPN athlete ids** (numeric).
-- nflreadr `load_draft_picks()$cfb_player_id` is a **sports-reference slug**
-  (e.g. `bryce-young-1`).
+Targets are not used, because the share of incomplete passes with a named receiver drops sharply in recent seasons.
 
-A direct join returns zero rows. The bridge runs through `load_players()`, which
-carries both the ESPN id and the nflverse primary key (`gsis_id`):
+## Backtest
 
-```
-cfbfastR athlete_id  ->  players$espn_id  ->  gsis_id  ->  NFL outcome
-```
+For each draft from 2020 to 2024, models train on earlier classes. Training labels use only NFL seasons completed before that draft. Missing values are filled with training averages.
 
-Two wrinkles are handled explicitly:
+Model differences are checked with a bootstrap that resamples players 5,000 times.
 
-1. **CFBD placeholder ids** (negative numbers, used when ESPN lacked a player)
-   never match and are dropped to a fallback.
-2. **Quarterbacks have no player id** in the play-by-play — only a passer name.
-   QBs are therefore matched by normalized name + draft year, and all positions
-   use a name fallback for the ESPN-id remainder.
+## Landing-spot grade
 
-## Features
+A multiplier from 0.75 to 1.25 for each team and position, built from:
 
-Career-level features are aggregated from player-game data, keeping a focused set
-(rather than every metric × final/peak/mean/trajectory) to avoid overfitting the
-modest per-position samples.
+- **Competition:** recent draft picks and the largest current contract at the position
+- **Supporting cast:** quarterback production, or receiving yards for a rookie quarterback
+- **Scheme:** pass rate and the position's share of targets
 
-- **QB:** AY/A, EPA per dropback, completion %, TD/INT, sack rate
-- **RB:** YPC, EPA per rush, explosive-run rate, stuff rate, rush market share, carries/game
-- **WR/TE:** YPRR & TPRR proxies, yards/target, EPA/target, weighted dominator (80/20 yards/TD), target share, market share
-
-YPRR/TPRR are **proxies** (receiving yards or targets per team pass play); true
-route-level data would require PFF. **Draft capital** (round and overall pick) is
-included as a feature — it is the single strongest predictor and is known at
-prediction time, so it is not leakage. Draft *year* is excluded to avoid era
-effects.
-
-## Model
-
-A per-position **XGBoost** regressor predicts 3-year PPR PPG, tuned conservatively
-(shallow trees, low learning rate, subsampling, L2) for the small samples. Each
-prediction is multiplied by a **landing-spot multiplier** (0.75–1.25) from a
-separate model that scores depth-chart density, QB quality, scheme fit, and team
-stability. Final predictions are also expressed as 0–100 percentile grades and
-mapped to fantasy tiers.
-
-## Validation
-
-**Walk-forward backtesting.** For each test season 2020–2024, the model is trained
-only on draft classes that predate it, then used to predict that season — exactly
-the information a user would have had in real time. Random k-fold would leak future
-outcomes and inflate the scores.
-
-| Position | R² | RMSE | n |
-|----------|-----|------|-----|
-| QB | 0.07 | 6.39 | 46 |
-| RB | 0.27 | 4.14 | 90 |
-| WR | 0.18 | 4.02 | 153 |
-| TE | 0.25 | 2.52 | 63 |
-
-RB/TE sit in the range commercial models occupy; QB is weakest (small sample,
-noisiest scoring).
-
-## Known limitations
-
-- Proxy receiving metrics instead of true route data.
-- Heavy reliance on draft capital — a draft-only baseline would quantify the lift
-  from college features.
-- No strength-of-schedule adjustment.
-- Small per-position samples cap achievable accuracy.
+The weights were set by judgment, not fitted. It is listed on the board for context only.
